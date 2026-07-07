@@ -1,57 +1,98 @@
-# Real-Time Speech-to-Text (Local Whisper Backend)
+# Live Speech-to-Text & RoBERTa Sentiment Analysis Pipeline
 
-An optimized, lightweight Python CLI application that captures live microphone streams and transcribes them in real-time using a localized Whisper backbone.
+A concurrent, multi-threaded Python CLI application that captures live microphone audio, transcribes the speech in real-time using a local Whisper engine, and instantly performs sentiment classification using CardiffNLP's fine-tuned RoBERTa model.
+
+---
 
 ## 🧠 Architectural Overview
-* **Orchestration Layer:** Powered by the `RealtimeSTT` Python library to open continuous hardware audio streams and handle automatic Voice Activity Detection (VAD).
-* **AI Processing Engine:** Transcriptions are executed via `faster-whisper`, a highly optimized inference framework for OpenAI's Whisper architectures.
-* **Hardware Optimization:** Explicitly configured to bypass NVIDIA CUDA requirements. It executes entirely on standard **CPUs** using **INT8 quantization** to safely process high-accuracy text loops within a tiny memory footprint (~145 MB).
 
-## 💾 Local Model Caching
-The application operates entirely **offline** after its initial boot. On the first run, the engine fetches the Whisper `base` weights from Hugging Face and saves them to your global hardware storage cache under:
-`%USERPROFILE%\.cache\huggingface\hub`
+This system utilizes a decoupled, non-blocking multi-threaded architecture to ensure real-time performance and prevent CPU/memory bottlenecks:
 
-On subsequent runs, it copies the binary model weights straight from your local storage directly into system RAM, completely bypassing network dependency.
-
-## 🚀 Local Setup Instructions
-
-This project uses `uv` for lightning-fast, reproducible dependency management and environment isolation.
-
-### 1. Prerequisites
-Ensure you have the `uv` package manager installed globally on your machine:
-```bash
-powershell -ExecutionPolicy ByPass -c "irm [https://astral.sh/uv/install.ps1](https://astral.sh/uv/install.ps1) | iex"
+```
+[Audio Input] ---> [RealtimeSTT (Whisper)] ---> [Thread-Safe Queue] ---> [RoBERTa Engine] ---> [Console Report]
 ```
 
-### 2. Project Initialization
-EClone the repository and navigate to the project root, then set up the isolated environment:
-```bash
-# 1. Pin the Python version for compatibility
-uv python pin 3.11
+* **Thread 1 (Whisper Engine - `main.py`):** Runs the speech-to-text recording loop. It opens a continuous microphone audio stream using the `RealtimeSTT` orchestration layer. Voice Activity Detection (VAD) handles silent pauses, and `faster-whisper` transcribes completed phrases. The moment a text chunk is finalized, it is pushed straight into a thread-safe `queue.Queue`.
+* **Thread 2 (RoBERTa Engine - `sentiment_analyzer.py`):** Concurrently monitors the shared `Queue` in the background. It instantly pulls any incoming phrase and routes it through the `cardiffnlp/twitter-roberta-base-sentiment-latest` sentiment classification pipeline.
+* **Orchestration & Synchronization (`main.py`):** Coordinates both threads. It intercept keyboard interrupts (`Ctrl+C`) to signal termination events, safely stopping the threads and releasing microphone stream handles without locking memory resources.
 
-# 2. Create the virtual environment
-uv venv
+---
 
-# 3. Activate the environment (Windows)
-.venv\Scripts\activate
+## 💾 Local Model Caching & Hardware Optimization
+
+The pipeline is optimized for offline-first local execution:
+* **Whisper Backend:** Runs on CPU using **INT8 quantization** via `faster-whisper` for low-memory CPU execution (~145 MB memory footprint).
+* **RoBERTa Backend:** Uses PyTorch, automatically mapping model evaluation to a GPU if CUDA is available, otherwise falling back cleanly to CPU processing.
+* **Offline Caching:** On first boot, model weights are downloaded from the Hugging Face Hub. On subsequent launches, they load directly from your local hardware cache, enabling full offline functionality.
+  * Whisper Cache: `%USERPROFILE%\.cache\huggingface\hub`
+  * RoBERTa Cache: `%USERPROFILE%\.cache\huggingface\hub`
+
+---
+
+## 🚀 Environment Setup & Installation
+
+Due to compilation requirements on Windows for packages like `PyAudio` and `webrtcvad`, this project utilizes the **`uv`** package manager to pin **Python 3.11**, which allows downloading fully pre-compiled binaries from PyPI and bypasses local C++ build tool dependencies.
+
+### 1. Install UV Package Manager
+Install `uv` globally on your machine:
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+### 2. Initialize the Virtual Environment
+Navigate to the project root and create the isolated Python 3.11 virtual environment:
+```powershell
+# 1. Create a Python 3.11 isolated virtual environment
+uv venv --python 3.11
 ```
 
 ### 3. Install Dependencies
-Install the core STT library and the optimized whisper engine. We use a specific installation string to ensure the optional faster-whisper components are included:
-```bash
-uv pip install faster-whisper "RealtimeSTT[faster-whisper]"
+Run the package installation using pre-compiled wheels:
+```powershell
+uv pip install torch transformers "RealtimeSTT[faster-whisper]" sounddevice
 ```
 
-### 4. Running the Application
-Once the environment is active and dependencies are installed, start the real-time transcription loop:
+---
 
-```bash
-python main.py
+## 💻 Running the Application
+
+Always run the commands using `uv run` to ensure they run inside the pinned `.venv` virtual environment:
+
+### 1. Simulated Demo Mode (Verification)
+Verify the concurrent pipeline without needing microphone input. This mode simulates transcription outputs at realistic intervals and feeds them into the queue:
+```powershell
+uv run python -u main.py --demo
+```
+**Expected Output:**
+```
+======================================================================
+         LIVE SPEECH TRANSCRIPTION & SENTIMENT ANALYZER              
+======================================================================
+[RoBERTa Engine] Loading sentiment model 'cardiffnlp/twitter-roberta-base-sentiment-latest'...
+[RoBERTa Engine] System Ready! Monitoring queue for incoming phrases...
+
+[Whisper Engine] Initializing recorder... Please wait.
+[Whisper Engine] Initializing in DEMO mode (simulating speech)...
+[System] Both engines started. Speak into your microphone or wait for demo data.
+Press Ctrl+C to terminate cleanly.
+
+Hello, yes, I need support immediately.
+[LIVE TEXT]: "Hello, yes, I need support immediately." -> [SENTIMENT SCORE]: NEUTRAL (0.61)
+
+My mobile banking app just crashed for the fourth time today.
+[LIVE TEXT]: "My mobile banking app just crashed for the fourth time today." -> [SENTIMENT SCORE]: NEGATIVE (0.93)
 ```
 
-### 🛠️ Troubleshooting
-ModuleNotFoundError: Ensure you ran the uv pip install command above while the .venv was active.
+### 2. Live Microphone Mode
+Run the speech transcriber using live microphone capture:
+```powershell
+uv run python -u main.py --mic
+```
+*Speak into your microphone. Once you pause, the local Whisper backend transcribes your voice, prints the transcription, and routes it to the RoBERTa engine to report the sentiment score instantly.*
 
-RuntimeError (Multiprocessing): On Windows, the application code must be wrapped in an if __name__ == "__main__": block to prevent recursive process loops.
-
-Microphone Access: Ensure your default system microphone is correctly configured in Windows Privacy Settings.
+### 3. Terminating the Application
+Press **`Ctrl+C`** in the terminal. The engines catch the interrupt and shut down concurrently:
+```
+[System] Keyboard interrupt detected. Shutting down...
+[System] Shutdown complete. Goodbye!
+```
